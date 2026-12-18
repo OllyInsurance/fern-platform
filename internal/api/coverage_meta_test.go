@@ -50,6 +50,7 @@ type covEnv struct {
 	t      *testing.T
 	router *gin.Engine
 	db     *gorm.DB
+	h      *CoverageHandler
 }
 
 func newCovEnv(t *testing.T) *covEnv {
@@ -70,8 +71,10 @@ func newCovEnv(t *testing.T) *covEnv {
 	}
 	lg, _ := logging.NewLogger(&config.LoggingConfig{Level: "error", Format: "json"})
 	r := gin.New()
-	NewCoverageHandler(db, lg).RegisterRoutes(r.Group("/api/v1"))
-	return &covEnv{t: t, router: r, db: db}
+	h := NewCoverageHandler(db, lg)
+	h.RegisterRoutes(r.Group("/api/v1"))
+	t.Cleanup(h.WaitSnapshots)
+	return &covEnv{t: t, router: r, db: db, h: h}
 }
 
 // do sends a request as user "ana" and decodes a JSON reply into out.

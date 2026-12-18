@@ -66,6 +66,7 @@ func TestSnapshotOnImportReplacesTheDay(t *testing.T) {
 	today := time.Now().UTC().Format("2006-01-02")
 
 	e.do("PUT", "/api/v1/requirements", registrySnapshot, 200, nil)
+	e.h.WaitSnapshots()
 	rows := e.snapshotRows(today)
 	if len(rows) != 2 {
 		t.Fatalf("after import: %+v", rows)
@@ -94,6 +95,7 @@ func TestSnapshotOnImportReplacesTheDay(t *testing.T) {
 	// The registry loses AC-07: today's rows follow it.
 	one := `{"specs":[{"key":"ENG-465","title":"Claims","criteria":[{"id":"AC-06","quote":"q6"}]}],"tests":[]}`
 	e.do("PUT", "/api/v1/requirements", one, 200, nil)
+	e.h.WaitSnapshots()
 	if rows := e.snapshotRows(today); len(rows) != 1 || rows[0].CriterionID != "AC-06" || rows[0].GapCategory != "" {
 		t.Fatalf("after re-import: %+v", rows)
 	}

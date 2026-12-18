@@ -64,13 +64,12 @@ func (h *CoverageHandler) WriteSnapshot(now time.Time) (int, error) {
 		if err := tx.Exec(`DELETE FROM coverage_snapshots WHERE snapshot_date = ?`, day).Error; err != nil {
 			return err
 		}
+		vals := make([][]interface{}, 0, len(rows))
 		for _, r := range rows {
-			if err := tx.Exec(`INSERT INTO coverage_snapshots (snapshot_date, spec_key, criterion_id, kind, spec_title, verdict, gap_category, build_status, taken_at)
-				VALUES (?,?,?,?,?,?,?,?,?)`, day, r.SpecKey, r.CriterionID, r.Kind, r.SpecTitle, r.Verdict, r.GapCategory, r.BuildStatus, taken).Error; err != nil {
-				return err
-			}
+			vals = append(vals, []interface{}{day, r.SpecKey, r.CriterionID, r.Kind, r.SpecTitle, r.Verdict, r.GapCategory, r.BuildStatus, taken})
 		}
-		return nil
+		return insertRows(tx, "coverage_snapshots", []string{"snapshot_date", "spec_key", "criterion_id", "kind", "spec_title", "verdict",
+			"gap_category", "build_status", "taken_at"}, vals)
 	})
 	if err != nil {
 		return 0, err
@@ -81,6 +80,9 @@ func (h *CoverageHandler) WriteSnapshot(now time.Time) (int, error) {
 // snapshotLogged writes today's snapshot and logs the outcome; a failure never
 // reaches the caller (an import that succeeded stays a success).
 func (h *CoverageHandler) snapshotLogged(why string) {
+	if h.beforeSnapshot != nil {
+		h.beforeSnapshot()
+	}
 	n, err := h.WriteSnapshot(time.Now())
 	if h.logger == nil {
 		return
@@ -159,4 +161,16 @@ func (h *CoverageHandler) postSnapshot(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"date": time.Now().UTC().Format("2006-01-02"), "rows": n})
+}
+
+// WaitSnapshots returns once every background snapshot has finished.
+func (h *CoverageHandler) WaitSnapshots() { h.snapWG.Wait() }
+
+// snapshotInBackground runs snapshotLogged on its own goroutine.
+func (h *CoverageHandler) snapshotInBackground(why string) {
+	h.snapWG.Add(1)
+	go func() {
+		defer h.snapWG.Done()
+		h.snapshotLogged(why)
+	}()
 }
