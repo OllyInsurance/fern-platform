@@ -47,6 +47,7 @@ func (h *CoverageHandler) RegisterRoutes(userGroup *gin.RouterGroup) {
 	userGroup.PUT("/requirements", h.importRegistry)
 	userGroup.GET("/requirements/coverage", h.getCoverage)
 	userGroup.GET("/requirements/coverage/snapshots", h.listSnapshots)
+	userGroup.GET("/requirements/coverage/runs", h.listRuns)
 	userGroup.POST("/requirements/coverage/snapshots", h.postSnapshot)
 	h.registerMetaRoutes(userGroup)
 	h.registerBoardRoutes(userGroup)
@@ -69,6 +70,12 @@ type registryCriterion struct {
 	GapTicket   string       `json:"gap_ticket"`
 	GapSource   string       `json:"gap_source"`
 	Gap         *registryGap `json:"gap"`
+	// State is the criterion's master-list state (see CriterionStates); a
+	// run that does not prove it shows it as the not-run reason.
+	State string `json:"state"`
+	// Aliases are other ids of the same criterion (an older registry id):
+	// links and per-AC results may name it by any of them.
+	Aliases []string `json:"aliases"`
 }
 
 // registryGap is the gap object as the registry spec files carry it.
@@ -170,7 +177,7 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	known := map[string]map[string]bool{}
+	known := map[string]map[string]string{} // spec -> criterion id or alias -> criterion id
 	nCrit := 0
 	for _, s := range req.Specs {
 		// binding:"required" does not reach into slices, so check keys here.
@@ -182,7 +189,7 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "duplicate spec " + s.Key})
 			return
 		}
-		known[s.Key] = map[string]bool{}
+		known[s.Key] = map[string]string{}
 		for k := range s.Criteria {
 			cr := &s.Criteria[k]
 			cr.normalizeGap()
@@ -195,12 +202,27 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "a criterion of " + s.Key + " has no id"})
 				return
 			}
-			if known[s.Key][cr.ID] {
+			if known[s.Key][cr.ID] != "" {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "duplicate criterion " + s.Key + " " + cr.ID})
 				return
 			}
-			known[s.Key][cr.ID] = true
+			if !validCriterionState(cr.State) {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "criterion " + s.Key + " " + cr.ID + " has unknown state " + cr.State +
+					" (want one of " + strings.Join(CriterionStates, ", ") + ", or blocked:<ticket>)"})
+				return
+			}
+			known[s.Key][cr.ID] = cr.ID
 			nCrit++
+		}
+		// Aliases after every id, so an alias never shadows a later criterion.
+		for _, cr := range s.Criteria {
+			for _, a := range cr.Aliases {
+				if a == "" || strings.Contains(a, ",") || known[s.Key][a] != "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "alias " + a + " of " + s.Key + " " + cr.ID + " repeats a criterion id or alias (or is empty or has a comma)"})
+					return
+				}
+				known[s.Key][a] = cr.ID
+			}
 		}
 	}
 	seenTests := map[string]bool{}
@@ -220,11 +242,13 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "test " + t.Key + " links unknown spec " + l.Spec})
 				return
 			}
-			for _, id := range l.Criteria {
-				if !known[l.Spec][id] {
+			for k, id := range l.Criteria {
+				canon := known[l.Spec][id]
+				if canon == "" {
 					c.JSON(http.StatusBadRequest, gin.H{"error": "test " + t.Key + " links unknown criterion " + l.Spec + " " + id})
 					return
 				}
+				l.Criteria[k] = canon // a link by alias lands on the criterion
 			}
 			nLinks += max(1, len(l.Criteria))
 		}
@@ -251,9 +275,9 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 					kind = "ac"
 				}
 				if err := tx.Exec(`INSERT INTO requirement_criteria (spec_key, criterion_id, kind, title, quote, build_status, build_evidence,
-					gap_category, gap_reason, gap_pathway, gap_ticket, gap_source, position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+					gap_category, gap_reason, gap_pathway, gap_ticket, gap_source, position, state, aliases) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 					s.Key, cr.ID, kind, cr.Title, cr.Quote, cr.BuildStatus, cr.BuildEvidence,
-					cr.GapCategory, cr.GapReason, cr.GapPathway, cr.GapTicket, cr.GapSource, j).Error; err != nil {
+					cr.GapCategory, cr.GapReason, cr.GapPathway, cr.GapTicket, cr.GapSource, j, cr.State, strings.Join(cr.Aliases, ",")).Error; err != nil {
 					return err
 				}
 			}
@@ -368,6 +392,11 @@ type coverageCriterion struct {
 	Metadata    json.RawMessage `json:"metadata"`     // stored metadata, kind criterion
 	GapMetadata json.RawMessage `json:"gap_metadata"` // stored metadata, kind gap
 	Tests       []string        `json:"tests"`
+	State       string          `json:"state"`   // master-list state, "" when not recorded
+	Aliases     []string        `json:"aliases"` // other ids of this criterion
+	// RunResult is the criterion's result in the run a run= query chose;
+	// absent from the window view.
+	RunResult *runResult `json:"run_result,omitempty"`
 
 	gapCategory, gapReason, gapPathway, gapTicket, gapSource string
 }
@@ -403,6 +432,8 @@ type coverageSpec struct {
 	Summary   coverageSummary     `json:"summary" gorm:"-"`
 	Criteria  []coverageCriterion `json:"criteria" gorm:"-"`
 	SpecTests []string            `json:"spec_tests" gorm:"-"` // linked to the spec, no single criterion
+	// RunSummary counts the chosen run's results (run= only).
+	RunSummary *runSummary `json:"run_summary,omitempty" gorm:"-"`
 }
 
 // coverageSummary counts criteria per verdict, and the unproven ones (every
@@ -485,7 +516,8 @@ type specRunRow struct {
 	RunID     string
 	Branch    string
 	GitSHA    string
-	StartTime time.Time
+	StartTime time.Time `gorm:"-"`
+	Start     dbTime    `gorm:"column:start_time"` // scanned; copied to StartTime
 	Message   string
 	Detail    string // message, description and metadata of a result that did not pass
 	ID        int64  // the spec run
@@ -501,6 +533,10 @@ type specRunRow struct {
 // getCoverage returns the registry with each test's latest result.
 // Query: branch (default main; "any" for every branch), days (default 30).
 func (h *CoverageHandler) getCoverage(c *gin.Context) {
+	if run := strings.TrimSpace(c.Query("run")); run != "" {
+		h.runCoverage(c, run)
+		return
+	}
 	branch := c.DefaultQuery("branch", DefaultCoverageBranch)
 	days, _ := strconv.Atoi(c.DefaultQuery("days", strconv.Itoa(DefaultCoverageDays)))
 	if days <= 0 || days > 365 {
@@ -520,7 +556,13 @@ func (h *CoverageHandler) getCoverage(c *gin.Context) {
 
 // coverageBody computes the GET /requirements/coverage response.
 func (h *CoverageHandler) coverageBody(branch string, days int) (gin.H, error) {
-	rep, err := h.computeCoverage(branch, days)
+	return h.coverageBodyFor(branch, days, nil)
+}
+
+// coverageBodyFor is coverageBody, or with sel the response for that run
+// alone (see coverage_run.go).
+func (h *CoverageHandler) coverageBodyFor(branch string, days int, sel *runSelection) (gin.H, error) {
+	rep, err := h.computeCoverageIn(branch, days, sel)
 	if err != nil {
 		return nil, err
 	}
@@ -535,6 +577,16 @@ func (h *CoverageHandler) coverageBody(branch string, days int) (gin.H, error) {
 			cr := &specs[i].Criteria[j]
 			k := specs[i].Key + ":" + cr.ID
 			cr.Metadata, cr.GapMetadata = meta.get(MetaCriterion, k), meta.get(MetaGap, k)
+			// Metadata kept under an older id (an alias) still belongs here.
+			for _, a := range cr.Aliases {
+				ak := specs[i].Key + ":" + a
+				if string(cr.Metadata) == string(emptyObject) {
+					cr.Metadata = meta.get(MetaCriterion, ak)
+				}
+				if string(cr.GapMetadata) == string(emptyObject) {
+					cr.GapMetadata = meta.get(MetaGap, ak)
+				}
+			}
 		}
 	}
 	for _, t := range tests {
@@ -548,7 +600,7 @@ func (h *CoverageHandler) coverageBody(branch string, days int) (gin.H, error) {
 	}
 	h.db.Raw(`SELECT source, git_sha, imported_at FROM requirement_imports ORDER BY id DESC LIMIT 1`).Scan(&imp)
 
-	return gin.H{
+	body := gin.H{
 		"generated_at": time.Now().UTC(),
 		"branch":       branch,
 		"days":         days,
@@ -556,7 +608,12 @@ func (h *CoverageHandler) coverageBody(branch string, days int) (gin.H, error) {
 		"summary":      rep.summary,
 		"specs":        specs,
 		"tests":        tests,
-	}, nil
+	}
+	if sel != nil {
+		body["run"] = gin.H{"ci_run_id": sel.CIRunID, "test_runs": sel.TestRuns, "projects": sel.Projects, "started_at": sel.StartedAt,
+			"branch": sel.Branch, "git_sha": sel.GitSHA, "summary": rep.run, "unmatched": rep.unmatched}
+	}
+	return body, nil
 }
 
 // The window the coverage page reads by default, and the one a snapshot
@@ -568,15 +625,23 @@ const (
 
 // coverageReport is the registry with every verdict decided.
 type coverageReport struct {
-	specs   []coverageSpec
-	tests   []*coverageTest
-	summary coverageSummary
+	specs     []coverageSpec
+	tests     []*coverageTest
+	summary   coverageSummary
+	run       runSummary // run= only
+	unmatched []string   // run= only: ac_ids no criterion has
 }
 
 // computeCoverage reads the registry, attaches each test's latest result in
 // the window and decides every verdict. It is what GET /requirements/coverage
 // shows and what a snapshot stores.
 func (h *CoverageHandler) computeCoverage(branch string, days int) (*coverageReport, error) {
+	return h.computeCoverageIn(branch, days, nil)
+}
+
+// computeCoverageIn is computeCoverage, or with sel from that run's results
+// alone, plus each criterion's binary run result.
+func (h *CoverageHandler) computeCoverageIn(branch string, days int, sel *runSelection) (*coverageReport, error) {
 	var specs []coverageSpec
 	if err := h.db.Raw(`SELECT spec_key AS key, source, title, url, state, author, synced_at FROM requirement_specs ORDER BY position`).Scan(&specs).Error; err != nil {
 		return nil, err
@@ -584,9 +649,10 @@ func (h *CoverageHandler) computeCoverage(branch string, days int) (*coverageRep
 	var crits []struct {
 		SpecKey, CriterionID, Kind, Title, Quote, BuildStatus, BuildEvidence string
 		GapCategory, GapReason, GapPathway, GapTicket, GapSource             string
+		State, Aliases                                                       string
 	}
 	if err := h.db.Raw(`SELECT spec_key, criterion_id, kind, title, quote, build_status, build_evidence,
-		gap_category, gap_reason, gap_pathway, gap_ticket, gap_source FROM requirement_criteria ORDER BY spec_key, position`).Scan(&crits).Error; err != nil {
+		gap_category, gap_reason, gap_pathway, gap_ticket, gap_source, state, aliases FROM requirement_criteria ORDER BY spec_key, position`).Scan(&crits).Error; err != nil {
 		return nil, err
 	}
 	var links []struct{ TestKey, SpecKey, CriterionID string }
@@ -633,7 +699,8 @@ func (h *CoverageHandler) computeCoverage(branch string, days int) (*coverageRep
 		critIdx[cr.SpecKey+"\x00"+cr.CriterionID] = len(specs[i].Criteria)
 		specs[i].Criteria = append(specs[i].Criteria, coverageCriterion{ID: cr.CriterionID, Kind: cr.Kind, Title: cr.Title, Quote: cr.Quote,
 			BuildStatus: cr.BuildStatus, BuildEvidence: cr.BuildEvidence, gapCategory: cr.GapCategory, gapReason: cr.GapReason,
-			gapPathway: cr.GapPathway, gapTicket: cr.GapTicket, gapSource: cr.GapSource, Tests: []string{}})
+			gapPathway: cr.GapPathway, gapTicket: cr.GapTicket, gapSource: cr.GapSource, Tests: []string{},
+			State: cr.State, Aliases: splitAliases(cr.Aliases)})
 	}
 	for _, l := range links {
 		i, ok := specIdx[l.SpecKey]
@@ -656,14 +723,36 @@ func (h *CoverageHandler) computeCoverage(branch string, days int) (*coverageRep
 		}
 	}
 
-	if err := h.attachResults(tests, projects, branch, days); err != nil {
+	var runIDs []uint
+	if sel != nil {
+		runIDs = sel.TestRuns
+	}
+	if err := h.attachResults(tests, projects, branch, days, runIDs); err != nil {
 		return nil, err
 	}
 	for _, t := range tests {
 		t.Verdict, _ = t.outcome()
 	}
 	summary := summarize(specs, byKey)
-	return &coverageReport{specs: specs, tests: tests, summary: summary}, nil
+	rep := &coverageReport{specs: specs, tests: tests, summary: summary}
+	if sel != nil {
+		entries, err := h.loadACResults(sel.TestRuns)
+		if err != nil {
+			return nil, err
+		}
+		rep.run, rep.unmatched = applyRun(specs, byKey, entries)
+	}
+	return rep, nil
+}
+
+func splitAliases(s string) []string {
+	out := []string{}
+	for _, a := range strings.Split(s, ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // attachResults finds, for every test case, the newest spec run in its Fern
@@ -672,7 +761,9 @@ func (h *CoverageHandler) computeCoverage(branch string, days int) (*coverageRep
 // "TestX/sub", a separate row); Playwright tests match the end of the
 // reported title path, and the file name must appear in it too, because
 // reporters prefix the project and file differently.
-func (h *CoverageHandler) attachResults(tests []*coverageTest, projects map[string]bool, branch string, days int) error {
+//
+// With runIDs, only those test runs count (no window, any branch).
+func (h *CoverageHandler) attachResults(tests []*coverageTest, projects map[string]bool, branch string, days int, runIDs []uint) error {
 	if len(projects) == 0 {
 		return nil
 	}
@@ -681,16 +772,23 @@ func (h *CoverageHandler) attachResults(tests []*coverageTest, projects map[stri
 		ps = append(ps, p)
 	}
 	q := `SELECT sp.id, tr.project_id, sp.spec_name, sr.suite_name, sp.status, tr.id AS test_run_id, tr.run_id, tr.branch, tr.commit_sha AS git_sha,
-	             COALESCE(sp.start_time, tr.start_time) AS start_time, LEFT(COALESCE(NULLIF(sp.error_message, ''), sp.description, ''), 400) AS message,
-	             CASE WHEN sp.status = 'passed' THEN '' ELSE LEFT(COALESCE(sp.error_message, '') || E'\n' || COALESCE(sp.description, '') || E'\n' || COALESCE(sp.metadata::text, ''), 4000) END AS detail,
+	             COALESCE(sp.start_time, tr.start_time) AS start_time, SUBSTR(COALESCE(NULLIF(sp.error_message, ''), sp.description, ''), 1, 400) AS message,
+	             CASE WHEN sp.status = 'passed' THEN '' ELSE SUBSTR(COALESCE(sp.error_message, '') || ` + sqlNewline + ` || COALESCE(sp.description, '') || ` + sqlNewline + ` || COALESCE(CAST(sp.metadata AS TEXT), ''), 1, 4000) END AS detail,
 	             COALESCE(tr.metadata->>'pass', '') = 'defects' AS defects_pass,
 	             COALESCE(tr.metadata->>'env_health', '') AS env_health, COALESCE(tr.metadata->>'env_health_reason', '') AS env_reason
 	      FROM spec_runs sp
 	      JOIN suite_runs sr ON sr.id = sp.suite_run_id
 	      JOIN test_runs tr ON tr.id = sr.test_run_id
-	      WHERE tr.project_id IN ? AND tr.start_time > ? AND sp.deleted_at IS NULL AND tr.deleted_at IS NULL`
-	args := []interface{}{ps, time.Now().Add(-time.Duration(days) * 24 * time.Hour)}
-	if branch != "any" {
+	      WHERE tr.project_id IN ? AND sp.deleted_at IS NULL AND tr.deleted_at IS NULL`
+	args := []interface{}{ps}
+	if len(runIDs) > 0 {
+		q += ` AND tr.id IN ?`
+		args = append(args, runIDs)
+	} else {
+		q += ` AND tr.start_time > ?`
+		args = append(args, time.Now().Add(-time.Duration(days)*24*time.Hour))
+	}
+	if branch != "any" && len(runIDs) == 0 {
 		q += ` AND tr.branch = ?`
 		args = append(args, branch)
 	}
@@ -698,6 +796,9 @@ func (h *CoverageHandler) attachResults(tests []*coverageTest, projects map[stri
 	var rows []specRunRow
 	if err := h.db.Raw(q, args...).Scan(&rows).Error; err != nil {
 		return err
+	}
+	for i := range rows {
+		rows[i].StartTime = rows[i].Start.Time
 	}
 
 	// The Go defects pass (test run metadata pass=defects, names prefixed
@@ -796,7 +897,7 @@ func (h *CoverageHandler) classifyFailures(pending map[int64]bool, faults map[in
 			ID   int64
 			Text string
 		}
-		if err := h.db.Raw(`SELECT id, COALESCE(error_message, '') || E'\n' || COALESCE(stack_trace, '') AS text FROM spec_runs WHERE id IN ?`,
+		if err := h.db.Raw(`SELECT id, COALESCE(error_message, '') || `+sqlNewline+` || COALESCE(stack_trace, '') AS text FROM spec_runs WHERE id IN ?`,
 			ids[i:min(i+batch, len(ids))]).Scan(&rows).Error; err != nil {
 			return err
 		}
@@ -850,6 +951,10 @@ func (h *CoverageHandler) attachVideos(tests []*coverageTest) error {
 	}
 	return nil
 }
+
+// sqlNewline is a string literal holding one newline, in SQL that Postgres
+// and SQLite (the tests' database) both read. Postgres' E'\n' is not SQLite.
+const sqlNewline = "'\n'"
 
 // GoDefectsPrefix starts every spec_run name of the Go defects pass.
 const GoDefectsPrefix = "defects/"
