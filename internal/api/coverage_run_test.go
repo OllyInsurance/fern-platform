@@ -65,7 +65,8 @@ func seedRuns(t *testing.T, e *covEnv) {
 		}
 	}
 	r1 := `{"ci_run_id":"r1","coverage":"per_ac","ac_results":[{"ac_id":"QSL-ENG1-09","status":"pass"}]}`
-	r2 := `{"ci_run_id":"r2","coverage":"per_ac","ac_results":[{"ac_id":"QSL-ENG1-10","status":"not_run","reason":"fixme: no selector for the rail"},{"ac_id":"QSL-NOPE-01","status":"pass"}]}`
+	r2 := `{"ci_run_id":"r2","coverage":"per_ac","ac_results":[{"ac_id":"QSL-ENG1-10","status":"not_run","reason":"fixme: no selector for the rail"},{"ac_id":"QSL-NOPE-01","status":"pass"},
+		{"ac_id":"QSL-ENG1-04","status":"pass","video_url":"https://o/test-media/journeys/r2/ENG-1.mp4","start_s":12.5,"end_s":17}]}`
 	sp1 := `{"ac_results":[{"ac_id":"QSL-ENG1-01","status":"pass","clip_url":"/clips/r1/a.mp4","start_ms":1000,"end_ms":4000}]}`
 	sp2 := `{"ac_results":[
 		{"ac_id":"QSL-ENG1-01","status":"pass","clip_url":"/clips/r2/a.mp4","start_ms":1500,"end_ms":5000,"test":"app:e2e/q.spec.ts:buys a plan"},
@@ -124,7 +125,7 @@ func TestCoverageLatestRunIsBinary(t *testing.T) {
 		"QSL-ENG1-01": {"pass", "", "", "/clips/r2/a.mp4"},
 		"QSL-ENG1-02": {"fail", "price shown was 0", "", "/clips/r2/b.mp4"},
 		"QSL-ENG1-03": {"pass", "", "", ""},
-		"QSL-ENG1-04": {"not_run", "no_test", "", ""},
+		"QSL-ENG1-04": {"pass", "", "", ""},
 		"QSL-ENG1-05": {"not_run", "blocked", "olly#3085", ""},
 		"QSL-ENG1-06": {"not_run", "needs_decision", "", ""},
 		"QSL-ENG1-07": {"not_run", "not_built", "", ""},
@@ -145,6 +146,9 @@ func TestCoverageLatestRunIsBinary(t *testing.T) {
 	if r := c["QSL-ENG1-01"].RunResult; r.StartMs == nil || *r.StartMs != 1500 || *r.EndMs != 5000 || r.Test != "app:e2e/q.spec.ts:buys a plan" || r.TestRunID != 2 {
 		t.Errorf("QSL-ENG1-01 clip window/test = %+v", *r)
 	}
+	if r := c["QSL-ENG1-04"].RunResult; r.VideoURL != "https://o/test-media/journeys/r2/ENG-1.mp4" || r.StartS == nil || *r.StartS != 12.5 || *r.EndS != 17 {
+		t.Errorf("QSL-ENG1-04 journey video segment = %+v", *r)
+	}
 	if r := c["QSL-ENG1-03"].RunResult; r.Test != "app:e2e/q.spec.ts:buys a plan" || r.VideoURL != "https://v/full.mp4" {
 		t.Errorf("QSL-ENG1-03 should come from its linked test's run result: %+v", *r)
 	}
@@ -155,10 +159,10 @@ func TestCoverageLatestRunIsBinary(t *testing.T) {
 	if _, ok := dataOf(t, c["QSL-ENG1-01"].Metadata)["closure"]; !ok {
 		t.Errorf("metadata under alias ENG-1:S01 not joined: %s", c["QSL-ENG1-01"].Metadata)
 	}
-	// Decided scope: 01 02 03 04 09 10 11 (7), 2 pass, 1 fail, 4 not run; all: 11, 2 pass, 1 fail, 8 not run.
+	// Decided scope: 01 02 03 04 09 10 11 (7), 3 pass, 1 fail, 3 not run; all: 11, 3 pass, 1 fail, 7 not run.
 	// The retired NFR-09 is listed but counts in neither.
 	s := cov.Run.Summary
-	if s.Criteria != 11 || s.Pass != 2 || s.Fail != 1 || s.NotRun != 8 || s.Decided.Criteria != 7 || s.Decided.Pass != 2 || s.Decided.Fail != 1 || s.Decided.NotRun != 4 {
+	if s.Criteria != 11 || s.Pass != 3 || s.Fail != 1 || s.NotRun != 7 || s.Decided.Criteria != 7 || s.Decided.Pass != 3 || s.Decided.Fail != 1 || s.Decided.NotRun != 3 {
 		t.Errorf("run summary = %+v", s)
 	}
 	if ss := cov.Specs[0].RunSummary; ss == nil || *ss != s {
@@ -222,7 +226,7 @@ func TestCoverageRunList(t *testing.T) {
 	if len(out.Runs) != 2 || out.Runs[0].CIRunID != "r2" || out.Runs[1].CIRunID != "r1" {
 		t.Fatalf("runs = %+v", out.Runs)
 	}
-	if out.Runs[0].ACResults != 4 || out.Runs[1].ACResults != 2 {
+	if out.Runs[0].ACResults != 5 || out.Runs[1].ACResults != 2 {
 		t.Fatalf("ac result counts = %+v", out.Runs)
 	}
 }

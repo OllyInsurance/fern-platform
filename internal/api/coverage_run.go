@@ -62,9 +62,14 @@ type acResult struct {
 	Status  string `json:"status"`
 	Reason  string `json:"reason"`
 	ClipURL string `json:"clip_url"`
-	StartMs *int64 `json:"start_ms"`
-	EndMs   *int64 `json:"end_ms"`
-	Test    string `json:"test"`
+	// VideoURL, StartS and EndS point at the segment of the journey's one
+	// video (one video per spec) that shows this criterion.
+	VideoURL string   `json:"video_url"`
+	StartS   *float64 `json:"start_s"`
+	EndS     *float64 `json:"end_s"`
+	StartMs  *int64   `json:"start_ms"`
+	EndMs    *int64   `json:"end_ms"`
+	Test     string   `json:"test"`
 }
 
 // runResult is one criterion's result in the chosen run.
@@ -81,8 +86,11 @@ type runResult struct {
 	Test         string `json:"test,omitempty"`      // the registry test key, when known
 	SpecName     string `json:"spec_name,omitempty"` // the Fern spec run that reported it
 	TestRunID    uint   `json:"test_run_id,omitempty"`
-	VideoURL     string `json:"video_url,omitempty"` // the whole test's recording, when no clip
-	From         string `json:"from"`                // ac_result | test | none
+	VideoURL     string `json:"video_url,omitempty"` // the journey video the reporter named, else the whole test's recording
+	// StartS and EndS: the criterion's segment in VideoURL, in seconds.
+	StartS *float64 `json:"start_s,omitempty"`
+	EndS   *float64 `json:"end_s,omitempty"`
+	From   string   `json:"from"` // ac_result | test | none
 }
 
 type runCounts struct {
@@ -298,11 +306,15 @@ func applyRun(specs []coverageSpec, byKey map[string]*coverageTest, entries []ac
 			if status == "" {
 				status = e.runStatus
 			}
+			video := e.videoURL
+			if e.VideoURL != "" {
+				video = e.VideoURL
+			}
 			r := &runResult{Status: normRunStatus(status), Reason: e.Reason, ClipURL: e.ClipURL, StartMs: e.StartMs, EndMs: e.EndMs,
-				Test: e.Test, SpecName: e.specName, TestRunID: e.testRunID, VideoURL: e.videoURL, From: "ac_result"}
+				Test: e.Test, SpecName: e.specName, TestRunID: e.testRunID, VideoURL: video, StartS: e.StartS, EndS: e.EndS, From: "ac_result"}
 			cur := best[p]
 			// Higher rank wins; at equal rank the first with a clip.
-			if cur == nil || runRank[r.Status] > runRank[cur.Status] || (runRank[r.Status] == runRank[cur.Status] && cur.ClipURL == "" && r.ClipURL != "") {
+			if cur == nil || runRank[r.Status] > runRank[cur.Status] || (runRank[r.Status] == runRank[cur.Status] && !hasMedia(cur) && hasMedia(r)) {
 				best[p] = r
 			}
 		}
@@ -481,3 +493,6 @@ func (t *dbTime) parse(s string) error {
 
 // Value lets gorm treat dbTime as a column type.
 func (t dbTime) Value() (driver.Value, error) { return t.Time, nil }
+
+// hasMedia: the result points at something a reviewer can watch for it.
+func hasMedia(r *runResult) bool { return r.ClipURL != "" || (r.VideoURL != "" && r.StartS != nil) }
