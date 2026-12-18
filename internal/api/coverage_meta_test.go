@@ -16,7 +16,7 @@ import (
 	"github.com/guidewire-oss/fern-platform/pkg/logging"
 )
 
-// SQLite twins of migrations 000027-000032: the routes use only SQL both
+// SQLite twins of migrations 000027-000033: the routes use only SQL both
 // databases speak, so they run here against a real database with no server.
 var coverageTestDDL = []string{
 	`CREATE TABLE requirement_specs (spec_key TEXT PRIMARY KEY, source TEXT NOT NULL DEFAULT 'linear', title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '',
@@ -24,7 +24,8 @@ var coverageTestDDL = []string{
 	`CREATE TABLE requirement_criteria (spec_key TEXT NOT NULL, criterion_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'ac', title TEXT NOT NULL DEFAULT '',
 		quote TEXT NOT NULL DEFAULT '', build_status TEXT NOT NULL DEFAULT '', build_evidence TEXT NOT NULL DEFAULT '',
 		gap_category TEXT NOT NULL DEFAULT '', gap_reason TEXT NOT NULL DEFAULT '', gap_pathway TEXT NOT NULL DEFAULT '',
-		gap_ticket TEXT NOT NULL DEFAULT '', gap_source TEXT NOT NULL DEFAULT '', position INT NOT NULL DEFAULT 0, PRIMARY KEY (spec_key, criterion_id))`,
+		gap_ticket TEXT NOT NULL DEFAULT '', gap_source TEXT NOT NULL DEFAULT '', position INT NOT NULL DEFAULT 0,
+		state TEXT NOT NULL DEFAULT '', aliases TEXT NOT NULL DEFAULT '', PRIMARY KEY (spec_key, criterion_id))`,
 	`CREATE TABLE requirement_test_cases (test_key TEXT PRIMARY KEY, repo TEXT NOT NULL, framework TEXT NOT NULL, file TEXT NOT NULL, line INT NOT NULL DEFAULT 0,
 		name TEXT NOT NULL, fern_project TEXT NOT NULL DEFAULT '', match_name TEXT NOT NULL DEFAULT '', match_mode TEXT NOT NULL DEFAULT 'exact',
 		match_hint TEXT NOT NULL DEFAULT '', what TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
