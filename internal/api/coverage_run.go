@@ -36,8 +36,9 @@ const (
 )
 
 // CriterionStates are the registry states of a criterion (the master list's).
-// "blocked" may carry the blocking ticket: "blocked:olly#3085".
-var CriterionStates = []string{"decided", "needs_decision", "no_live_spec", "not_built", "blocked"}
+// "blocked" may carry the blocking ticket: "blocked:olly#3085". "retired": the
+// master list no longer holds it; kept so old links resolve, never counted.
+var CriterionStates = []string{"decided", "needs_decision", "no_live_spec", "not_built", "blocked", "retired"}
 
 func validCriterionState(s string) bool {
 	if s == "" {
@@ -111,6 +112,9 @@ type runSummary struct {
 }
 
 func (s *runSummary) add(cr *coverageCriterion) {
+	if cr.State == "retired" {
+		return
+	}
 	s.runCounts.add(cr.RunResult.Status)
 	if cr.State == "" || cr.State == "decided" {
 		s.Decided.add(cr.RunResult.Status)
@@ -253,7 +257,7 @@ func notRunReason(cr *coverageCriterion) (string, string) {
 	switch {
 	case strings.HasPrefix(cr.State, "blocked"):
 		return "blocked", strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(cr.State, "blocked"), ":"))
-	case cr.State == "needs_decision", cr.State == "no_live_spec", cr.State == "not_built":
+	case cr.State == "needs_decision", cr.State == "no_live_spec", cr.State == "not_built", cr.State == "retired":
 		return cr.State, ""
 	case cr.BuildStatus == "not_built":
 		return "not_built", ""

@@ -30,7 +30,8 @@ const runRegistry = `{"source":"t","git_sha":"abc","specs":[{"key":"ENG-1","titl
  {"id":"QSL-ENG1-08","state":"no_live_spec","quote":"q8"},
  {"id":"QSL-ENG1-09","state":"decided","quote":"q9"},
  {"id":"QSL-ENG1-10","state":"decided","quote":"q10"},
- {"id":"QSL-ENG1-11","state":"decided","build_status":"not_built","quote":"q11"}]}],
+ {"id":"QSL-ENG1-11","state":"decided","build_status":"not_built","quote":"q11"},
+ {"id":"NFR-09","state":"retired","quote":"old"}]}],
  "tests":[{"key":"app:e2e/q.spec.ts:buys a plan","repo":"app","framework":"playwright","file":"e2e/q.spec.ts","name":"buys a plan",
    "fern_project":"olly-journeys","match_name":"buys a plan","match_mode":"suffix","links":[{"spec":"ENG-1","criteria":["QSL-ENG1-03"]}]}]}`
 
@@ -131,6 +132,7 @@ func TestCoverageLatestRunIsBinary(t *testing.T) {
 		"QSL-ENG1-09": {"not_run", "no_test", "", ""},
 		"QSL-ENG1-10": {"not_run", "fixme: no selector for the rail", "", ""},
 		"QSL-ENG1-11": {"not_run", "not_built", "", ""},
+		"NFR-09":      {"not_run", "retired", "", ""},
 	} {
 		r := c[id].RunResult
 		if r == nil {
@@ -154,6 +156,7 @@ func TestCoverageLatestRunIsBinary(t *testing.T) {
 		t.Errorf("metadata under alias ENG-1:S01 not joined: %s", c["QSL-ENG1-01"].Metadata)
 	}
 	// Decided scope: 01 02 03 04 09 10 11 (7), 2 pass, 1 fail, 4 not run; all: 11, 2 pass, 1 fail, 8 not run.
+	// The retired NFR-09 is listed but counts in neither.
 	s := cov.Run.Summary
 	if s.Criteria != 11 || s.Pass != 2 || s.Fail != 1 || s.NotRun != 8 || s.Decided.Criteria != 7 || s.Decided.Pass != 2 || s.Decided.Fail != 1 || s.Decided.NotRun != 4 {
 		t.Errorf("run summary = %+v", s)
