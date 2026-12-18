@@ -33,6 +33,10 @@ type CoverageHandler struct {
 	// across builds (a stored result does not change).
 	faultMu sync.Mutex
 	faults  map[int64]string
+	// snapWG tracks snapshots running in the background (WaitSnapshots);
+	// beforeSnapshot, when set (tests), runs first in each one.
+	snapWG         sync.WaitGroup
+	beforeSnapshot func()
 }
 
 // NewCoverageHandler creates a new requirements coverage handler.
@@ -254,55 +258,66 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 		}
 	}
 
+	// Built in memory, then written as a few multi-row inserts in one
+	// transaction: row by row, today's registry (about 10,000 rows) took 10 s.
+	var specRows, critRows, testRows, linkRows [][]interface{}
+	for i, s := range req.Specs {
+		src := s.Source
+		if src == "" {
+			src = "linear"
+		}
+		specRows = append(specRows, []interface{}{s.Key, src, s.Title, s.URL, s.State, s.Author, s.CreatedAt, s.SyncedAt, i})
+		for j, cr := range s.Criteria {
+			kind := cr.Kind
+			if kind == "" {
+				kind = "ac"
+			}
+			critRows = append(critRows, []interface{}{s.Key, cr.ID, kind, cr.Title, cr.Quote, cr.BuildStatus, cr.BuildEvidence,
+				cr.GapCategory, cr.GapReason, cr.GapPathway, cr.GapTicket, cr.GapSource, j, cr.State, strings.Join(cr.Aliases, ",")})
+		}
+	}
+	seenLink := map[[3]string]bool{}
+	for _, t := range req.Tests {
+		mode := t.MatchMode
+		if mode == "" {
+			mode = "exact"
+		}
+		testRows = append(testRows, []interface{}{t.Key, t.Repo, t.Framework, t.File, t.Line, t.Name, t.FernProject, t.MatchName, mode, t.MatchHint,
+			t.What, t.How, t.Note, t.Confidence, t.Evidence, t.URL, t.Parent})
+		for _, l := range t.Links {
+			ids := l.Criteria
+			if len(ids) == 0 {
+				ids = []string{""}
+			}
+			for _, id := range ids {
+				k := [3]string{t.Key, l.Spec, id}
+				if !seenLink[k] {
+					seenLink[k] = true
+					linkRows = append(linkRows, []interface{}{t.Key, l.Spec, id})
+				}
+			}
+		}
+	}
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		for _, t := range []string{"requirement_links", "requirement_test_cases", "requirement_criteria", "requirement_specs"} {
 			if err := tx.Exec("DELETE FROM " + t).Error; err != nil {
 				return err
 			}
 		}
-		for i, s := range req.Specs {
-			src := s.Source
-			if src == "" {
-				src = "linear"
-			}
-			if err := tx.Exec(`INSERT INTO requirement_specs (spec_key, source, title, url, state, author, source_created_at, synced_at, position)
-				VALUES (?,?,?,?,?,?,?,?,?)`, s.Key, src, s.Title, s.URL, s.State, s.Author, s.CreatedAt, s.SyncedAt, i).Error; err != nil {
+		for _, w := range []struct {
+			table string
+			cols  []string
+			rows  [][]interface{}
+		}{
+			{"requirement_specs", []string{"spec_key", "source", "title", "url", "state", "author", "source_created_at", "synced_at", "position"}, specRows},
+			{"requirement_criteria", []string{"spec_key", "criterion_id", "kind", "title", "quote", "build_status", "build_evidence",
+				"gap_category", "gap_reason", "gap_pathway", "gap_ticket", "gap_source", "position", "state", "aliases"}, critRows},
+			{"requirement_test_cases", []string{"test_key", "repo", "framework", "file", "line", "name", "fern_project", "match_name", "match_mode",
+				"match_hint", "what", "how", "note", "confidence", "evidence", "url", "parent_key"}, testRows},
+			{"requirement_links", []string{"test_key", "spec_key", "criterion_id"}, linkRows},
+		} {
+			if err := insertRows(tx, w.table, w.cols, w.rows); err != nil {
 				return err
-			}
-			for j, cr := range s.Criteria {
-				kind := cr.Kind
-				if kind == "" {
-					kind = "ac"
-				}
-				if err := tx.Exec(`INSERT INTO requirement_criteria (spec_key, criterion_id, kind, title, quote, build_status, build_evidence,
-					gap_category, gap_reason, gap_pathway, gap_ticket, gap_source, position, state, aliases) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-					s.Key, cr.ID, kind, cr.Title, cr.Quote, cr.BuildStatus, cr.BuildEvidence,
-					cr.GapCategory, cr.GapReason, cr.GapPathway, cr.GapTicket, cr.GapSource, j, cr.State, strings.Join(cr.Aliases, ",")).Error; err != nil {
-					return err
-				}
-			}
-		}
-		for _, t := range req.Tests {
-			mode := t.MatchMode
-			if mode == "" {
-				mode = "exact"
-			}
-			if err := tx.Exec(`INSERT INTO requirement_test_cases (test_key, repo, framework, file, line, name, fern_project, match_name, match_mode, match_hint, what, how, note, confidence, evidence, url, parent_key)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, t.Key, t.Repo, t.Framework, t.File, t.Line, t.Name, t.FernProject, t.MatchName, mode, t.MatchHint,
-				t.What, t.How, t.Note, t.Confidence, t.Evidence, t.URL, t.Parent).Error; err != nil {
-				return err
-			}
-			for _, l := range t.Links {
-				ids := l.Criteria
-				if len(ids) == 0 {
-					ids = []string{""}
-				}
-				for _, id := range ids {
-					if err := tx.Exec(`INSERT INTO requirement_links (test_key, spec_key, criterion_id) VALUES (?,?,?) ON CONFLICT DO NOTHING`,
-						t.Key, l.Spec, id).Error; err != nil {
-						return err
-					}
-				}
 			}
 		}
 		return tx.Exec(`INSERT INTO requirement_imports (source, git_sha, specs, criteria, tests, links) VALUES (?,?,?,?,?,?)`,
@@ -313,8 +328,10 @@ func (h *CoverageHandler) importRegistry(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "import failed: " + err.Error()})
 		return
 	}
-	// The new registry changes today's coverage: record it.
-	h.snapshotLogged("import")
+	// The new registry changes today's coverage: record it, in the
+	// background (a full coverage build, about 20 s, must not hold the
+	// response past the server's write timeout).
+	h.snapshotInBackground("import")
 	c.JSON(http.StatusOK, gin.H{"specs": len(req.Specs), "criteria": nCrit, "tests": len(req.Tests), "links": nLinks})
 }
 
@@ -1222,4 +1239,30 @@ func anyPassed(rows []specRunRow, idx []int) bool {
 		}
 	}
 	return false
+}
+
+// maxSQLParams keeps one statement under SQLite's 32,766 bound parameters
+// (Postgres allows 65,535).
+const maxSQLParams = 30000
+
+// insertRows writes rows into table as multi-row INSERTs of at most
+// maxSQLParams parameters each.
+func insertRows(tx *gorm.DB, table string, cols []string, rows [][]interface{}) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	one := "(" + strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",") + ")"
+	per := max(1, maxSQLParams/len(cols))
+	for i := 0; i < len(rows); i += per {
+		chunk := rows[i:min(i+per, len(rows))]
+		args := make([]interface{}, 0, len(chunk)*len(cols))
+		for _, r := range chunk {
+			args = append(args, r...)
+		}
+		q := "INSERT INTO " + table + " (" + strings.Join(cols, ", ") + ") VALUES " + strings.TrimSuffix(strings.Repeat(one+",", len(chunk)), ",")
+		if err := tx.Exec(q, args...).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
