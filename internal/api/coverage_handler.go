@@ -486,6 +486,12 @@ func (s *coverageSummary) add(cr *coverageCriterion) {
 // summarize sets every criterion's verdict and gap, and the counts per spec
 // and overall.
 func summarize(specs []coverageSpec, byKey map[string]*coverageTest) coverageSummary {
+	return summarizeWith(specs, byKey, nil)
+}
+
+// summarizeWith is summarize, letting a per-AC run result in the window
+// decide a criterion when it is newer than its tests' (see coverage_window_ac.go).
+func summarizeWith(specs []coverageSpec, byKey map[string]*coverageTest, acw []acEntry) coverageSummary {
 	sum := newSummary()
 	for i := range specs {
 		s := &specs[i]
@@ -512,6 +518,9 @@ func summarize(specs []coverageSpec, byKey map[string]*coverageTest) coverageSum
 					}
 				}
 				cr.VerdictFrom = src
+			}
+			if len(acw) > 0 {
+				applyWindowAC(s.Key, cr, byKey, acw)
 			}
 			cr.Gap = nil
 			if cr.gapCategory+cr.gapReason+cr.gapPathway+cr.gapTicket+cr.gapSource != "" {
@@ -750,7 +759,14 @@ func (h *CoverageHandler) computeCoverageIn(branch string, days int, sel *runSel
 	for _, t := range tests {
 		t.Verdict, _ = t.outcome()
 	}
-	summary := summarize(specs, byKey)
+	var acw []acEntry
+	if sel == nil && len(projects) > 0 {
+		var err error
+		if acw, err = h.loadWindowACResults(branch, days); err != nil {
+			return nil, err
+		}
+	}
+	summary := summarizeWith(specs, byKey, acw)
 	rep := &coverageReport{specs: specs, tests: tests, summary: summary}
 	if sel != nil {
 		entries, err := h.loadACResults(sel.TestRuns)
