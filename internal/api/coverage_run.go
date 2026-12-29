@@ -150,6 +150,14 @@ type runRow struct {
 	Metadata  string
 }
 
+// ciRun is the run's ci_run_id, else its Fern run_id.
+func (r runRow) ciRun() string {
+	if r.CIRunID != "" {
+		return r.CIRunID
+	}
+	return r.RunID
+}
+
 const runRowCols = `id, project_id, COALESCE(run_id, '') AS run_id, COALESCE(metadata->>'ci_run_id', '') AS ci_run_id, COALESCE(branch, '') AS branch,
 	COALESCE(commit_sha, '') AS git_sha, start_time, COALESCE(CAST(metadata AS TEXT), '') AS metadata`
 
@@ -197,7 +205,9 @@ type acEntry struct {
 	specName  string
 	testRunID uint
 	videoURL  string
-	runStatus string // the spec run's own status, for an entry with none
+	runStatus string    // the spec run's own status, for an entry with none
+	startTime time.Time // the test run's start
+	ciRunID   string    // the test run's ci_run_id, else its run_id
 }
 
 func parseACResults(raw string) []acResult {
@@ -220,9 +230,11 @@ func (h *CoverageHandler) loadACResults(testRuns []uint) ([]acEntry, error) {
 	if err := h.db.Raw(`SELECT `+runRowCols+` FROM test_runs WHERE id IN ? ORDER BY id`, testRuns).Scan(&trs).Error; err != nil {
 		return nil, err
 	}
+	byID := map[uint]runRow{}
 	for _, tr := range trs {
+		byID[tr.ID] = tr
 		for _, r := range parseACResults(tr.Metadata) {
-			out = append(out, acEntry{acResult: r, testRunID: tr.ID})
+			out = append(out, acEntry{acResult: r, testRunID: tr.ID, startTime: tr.StartTime, ciRunID: tr.ciRun()})
 		}
 	}
 	var sps []struct {
@@ -239,7 +251,9 @@ func (h *CoverageHandler) loadACResults(testRuns []uint) ([]acEntry, error) {
 	}
 	for _, sp := range sps {
 		for _, r := range parseACResults(sp.Metadata) {
-			out = append(out, acEntry{acResult: r, specName: sp.SpecName, testRunID: sp.TestRunID, videoURL: sp.VideoURL, runStatus: sp.Status})
+			tr := byID[sp.TestRunID]
+			out = append(out, acEntry{acResult: r, specName: sp.SpecName, testRunID: sp.TestRunID, videoURL: sp.VideoURL, runStatus: sp.Status,
+				startTime: tr.StartTime, ciRunID: tr.ciRun()})
 		}
 	}
 	return out, nil
